@@ -5,7 +5,9 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from src.features import FEATURES
 from src.parameters import load_parameter_dictionary
+from src.predict import MODEL_DIR, MODEL_NAMES
 
 st.set_page_config(
     page_title="Landslide Risk Analysis & Inference System",
@@ -267,15 +269,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-FEATURES = [
-    "elevation", "slope", "aspect", "curvature",
-    "plan_curvature", "profile_curvature",
-    "twi", "tri", "spi", "fdr",
-    "NDVI", "NDWI", "ARVI", "EVI", "GNDVI", "GRVI",
-    "MSAVI", "SAVI", "BSI", "mNDMI", "mNDWI",
-    "ASM", "Contrast", "Dissimilarity", "Energy",
-    "Entropy", "GLCMCorrelation", "GLCMMean", "Homogeneity",
-]
 
 DEFAULT_VALUES = {
     "elevation": -57.4,
@@ -564,40 +557,29 @@ FEATURE_INFO = {
 
 @st.cache_resource
 def load_all_models():
-    from pathlib import Path as _Path
-    import json as _json
-    lr_pipe = joblib.load(_Path("models/logistic_regression.joblib"))
-    rf_pipe = joblib.load(_Path("models/random_forest.joblib"))
-    xgb_pipe = joblib.load(_Path("models/xgboost.joblib"))
-
-    results_file = _Path("outputs/results.json")
-    if results_file.exists():
-        with open(results_file, "r", encoding="utf-8") as f:
-            metrics = _json.load(f)
-    else:
-        metrics = {
-            "logistic_regression": {
-                "accuracy": 0.6923, "balanced_accuracy": 0.6988, "roc_auc": 0.7787,
-                "r2_score": 0.1587, "z_score_accuracy": 27.9, "brier_score": 0.1918,
-                "macro_f1": 0.6813, "matthews_corrcoef": 0.3808,
-            },
-            "random_forest": {
-                "accuracy": 0.9138, "balanced_accuracy": 0.9183, "roc_auc": 0.9755,
-                "r2_score": 0.7197, "z_score_accuracy": 169.3, "brier_score": 0.0639,
-                "macro_f1": 0.9077, "matthews_corrcoef": 0.8186,
-            },
-            "xgboost": {
-                "accuracy": 0.9018, "balanced_accuracy": 0.9080, "roc_auc": 0.9703,
-                "r2_score": 0.6920, "z_score_accuracy": 161.6, "brier_score": 0.0702,
-                "macro_f1": 0.8953, "matthews_corrcoef": 0.7953,
-            },
-        }
-
-    param_dict = load_parameter_dictionary(_Path("outputs/model_parameters.json"))
-    return lr_pipe, rf_pipe, xgb_pipe, metrics, param_dict
+    """Load the models that exist. The two large ones aren't stored in Git."""
+    root = MODEL_DIR.parent
+    pipes = {
+        name: joblib.load(MODEL_DIR / f"{name}.joblib")
+        for name in MODEL_NAMES if (MODEL_DIR / f"{name}.joblib").exists()
+    }
+    results_file = root / "outputs" / "results.json"
+    metrics = json.loads(results_file.read_text(encoding="utf-8")) if results_file.exists() else {}
+    return pipes, metrics, load_parameter_dictionary(root / "outputs" / "model_parameters.json")
 
 
-lr_pipe, rf_pipe, xgb_pipe, metrics, param_dict = load_all_models()
+pipes, metrics, param_dict = load_all_models()
+lr_pipe, rf_pipe, xgb_pipe = (pipes.get(name) for name in MODEL_NAMES)
+if lr_pipe is None:
+    st.error("No trained model was found. Run `python train.py` first. The README explains where to get the data.")
+    st.stop()
+
+
+def show_missing_model(title: str):
+    with st.container(border=True):
+        st.markdown(f"**{title}**")
+        st.info("Not trained on this machine. Run `python train.py` to create it.")
+
 
 # Top Header
 st.markdown(
@@ -605,7 +587,7 @@ st.markdown(
     <div class="app-header">
         <div class="app-title">Landslide Susceptibility Inference System</div>
         <div class="app-subtitle">
-            <span class="status-tag">SYSTEM: ACTIVE</span>
+            <span class="status-tag">RESEARCH PROTOTYPE. NOT FOR REAL WARNINGS</span>
             <span class="status-tag">DATASETS: MULTI-STATE SENTINEL + IN SITU (464K+)</span>
             <span class="status-tag">DYNAMIC TUNING: SCIKIT-LEARN RANDOMIZED SEARCH</span>
             <span class="status-tag">SCORING: R² / Z-SCORE / BRIER</span>
@@ -809,19 +791,21 @@ lr_prob = float(1.0 / (1.0 + np.exp(-z_score)))
 lr_pred = 1 if lr_prob >= 0.5 else 0
 
 # 2. Random Forest
-rf_prob = float(rf_pipe.predict_proba(input_df)[0, 1])
-rf_pred = int(rf_pipe.predict(input_df)[0])
-rf_trees = len(rf_pipe.named_steps["model"].estimators_)
-rf_votes_pos = int(round(rf_prob * rf_trees))
-rf_votes_neg = rf_trees - rf_votes_pos
+if rf_pipe is not None:
+    rf_prob = float(rf_pipe.predict_proba(input_df)[0, 1])
+    rf_pred = int(rf_pipe.predict(input_df)[0])
+    rf_trees = len(rf_pipe.named_steps["model"].estimators_)
+    rf_votes_pos = int(round(rf_prob * rf_trees))
+    rf_votes_neg = rf_trees - rf_votes_pos
 
 # 3. XGBoost
-xgb_imputer = xgb_pipe.named_steps["imputer"]
-xgb_model = xgb_pipe.named_steps["model"]
-xgb_imp = xgb_imputer.transform(input_df)
-xgb_margin = float(xgb_model.predict(xgb_imp, output_margin=True)[0])
-xgb_prob = float(xgb_pipe.predict_proba(input_df)[0, 1])
-xgb_pred = int(xgb_pipe.predict(input_df)[0])
+if xgb_pipe is not None:
+    xgb_imputer = xgb_pipe.named_steps["imputer"]
+    xgb_model = xgb_pipe.named_steps["model"]
+    xgb_imp = xgb_imputer.transform(input_df)
+    xgb_margin = float(xgb_model.predict(xgb_imp, output_margin=True)[0])
+    xgb_prob = float(xgb_pipe.predict_proba(input_df)[0, 1])
+    xgb_pred = int(xgb_pipe.predict(input_df)[0])
 
 # ---------------------------------------------------------------------------
 # Section 03: Tri-Model Inference
@@ -899,7 +883,7 @@ with p1:
         st.markdown(f'<table class="data-table">{table_rows}</table>', unsafe_allow_html=True)
 
 # --- Random Forest ---
-with p2:
+def show_random_forest():
     with st.container(border=True):
         rf_meta = metrics.get("random_forest", {})
         rf_params = param_dict.get("random_forest", {}).get("parameters", {})
@@ -967,8 +951,16 @@ with p2:
         table_rows = "".join([f"<tr><td>{f}</td><td class='val'>{imp*100:.1f}%</td></tr>" for f, imp in rf_imp.items()])
         st.markdown(f'<table class="data-table">{table_rows}</table>', unsafe_allow_html=True)
 
+
+with p2:
+    if rf_pipe is not None:
+        show_random_forest()
+    else:
+        show_missing_model("Random Forest")
+
+
 # --- XGBoost ---
-with p3:
+def show_xgboost():
     with st.container(border=True):
         xgb_meta = metrics.get("xgboost", {})
         xgb_params = param_dict.get("xgboost", {}).get("parameters", {})
@@ -1037,6 +1029,14 @@ with p3:
         xgb_imp = pd.Series(xgb_pipe.named_steps["model"].feature_importances_, index=FEATURES).sort_values(ascending=False).head(4)
         table_rows = "".join([f"<tr><td>{f}</td><td class='val'>{imp*100:.1f}%</td></tr>" for f, imp in xgb_imp.items()])
         st.markdown(f'<table class="data-table">{table_rows}</table>', unsafe_allow_html=True)
+
+
+with p3:
+    if xgb_pipe is not None:
+        show_xgboost()
+    else:
+        show_missing_model("XGBoost")
+
 
 
 # ---------------------------------------------------------------------------

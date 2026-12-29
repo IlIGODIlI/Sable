@@ -1,107 +1,69 @@
-# Landslide Susceptibility ML
+# Sable: landslide susceptibility models
 
-Initial ML codebase for a landslide-susceptibility prediction system.
+Three models that estimate how likely a place is to have landslides, from satellite and terrain measurements, with a Streamlit page to explore them.
 
-## Goal
+This is a research prototype. **It has not been validated for real warnings.**
 
-Predict landslide susceptibility as a 3-class problem:
+## What it does
 
-- `1` = Low
-- `2` = Moderate
-- `3` = High
+Each location is described by 29 numbers: 10 for terrain (elevation, slope, wetness and so on), 11 for vegetation, soil and water (Sentinel-2) and 8 for radar texture (Sentinel-1). The models answer one question: landslide, or no landslide?
 
-The first training dataset is the **Mahamunkar, Kiwelekar & Netak (2023) Raigad, Maharashtra dataset**, which contains seven conditioning factors:
+| Model | ROC-AUC | Accuracy | Landslides found (recall) |
+|---|---|---|---|
+| Logistic regression | 0.779 | 69.2% | 72.1% |
+| Random forest | 0.975 | 91.4% | 93.3% |
+| XGBoost | 0.970 | 90.2% | 92.9% |
 
-`Curvature, Slope, Aspect, Elevation, NDVI, Precipitation, LULC`
+These come from [`outputs/results.json`](outputs/results.json), on 92,830 test rows.
 
-The project also tracks larger/authoritative inventories for the next data-engineering stage.
+**Read them with care.** They use a random split. Neighbouring pixels are nearly identical, so the training data contains close copies of the test data and the tree models look better than they are. `train.py` now also trains on some regions and tests on one it never saw (`cross_region` in the results). Those numbers aren't in the table yet, because the models haven't been retrained since that was added.
 
-## Dataset sources
-
-### 1. Primary ML-ready dataset
-Mendeley Data — Dataset for Landslide Susceptibility Prediction  
-DOI: `10.17632/jsn8cwb9nz.1`  
-https://data.mendeley.com/datasets/jsn8cwb9nz/1
-
-The dataset contains 100 random locations in Raigad district, Maharashtra, with the seven conditioning factors and a 3-class susceptibility label.
-
-**Important:** 100 samples is enough to establish the pipeline and compare models, but is far too small to claim production-level generalization.
-
-### 2. India-scale inventory
-ISRO/NRSC Landslide Atlas of India  
-https://www.isro.gov.in/Landslide_Atlas_India.html
-
-NRSC/ISRO reports an inventory of approximately 80,000 landslides mapped during 1998–2022 across 17 states and 2 Union Territories. This is the important source for the eventual India-focused spatial dataset.
-
-### 3. NASA COOLR
-NASA Cooperative Open Online Landslide Repository  
-https://gpm.nasa.gov/applications/landslides/coolr
-
-COOLR combines report-based and event-based landslide inventories. Its ArcGIS service can also be queried programmatically.
-
-### 4. IndLands
-Hugging Face / IndLands  
-https://huggingface.co/datasets/DataUploader/IndLands
-
-This is a much richer remote-sensing dataset containing terrain, spectral and texture features and annotated landslide regions. The repository currently lists about 1,668 rows but the full downloadable material is about 10.6 GB, so it should be treated as a later-stage dataset rather than the first thing to train locally.
-
-## Expected local dataset
-
-Put the downloaded Mendeley CSV at:
-
-`data/raw/landslide_susceptibility.csv`
-
-Then run:
+## Run it
 
 ```bash
 pip install -r requirements.txt
-python train.py
+streamlit run app.py
 ```
 
-`train.py` executes **dynamic parameter analysis** using scikit-learn's `RandomizedSearchCV` across continuous (`loguniform`, `uniform`) and discrete (`randint`) distributions. The optimal hyperparameters are stored in `outputs/model_parameters.json` with technical definitions and domain purposes for visualization in the Streamlit inference dashboard (`app.py`).
+Only the logistic regression model is stored in Git. The page shows a note in place of the other two until you train them.
 
-Command-line training options:
-- `--n-iter`: Number of parameter configurations sampled dynamically (default: `6`)
-- `--cv`: Cross-validation folds (default: `3`)
-- `--tune-samples`: Stratified tuning subset size (default: `30000`, `0` for full train set)
-- `--skip-search`: Skip search and train directly with baseline hyperparameters
-- `--models`: Filter models to train (default: `logistic_regression random_forest xgboost`)
+## Train
 
-The training script saves the fitted pipelines under `models/`, writes metrics to `outputs/results.json`, and outputs the parameter dictionary to `outputs/model_parameters.json`.
+Put one or more of these files in `data/raw/`. Each needs the 29 columns in [`src/features.py`](src/features.py) and a `Decision` column (1 = landslide, 0 = none):
 
-## Models
+`dataset.csv`, `landslide_dataset.csv`, `maharashtra_dataset.csv`, `Himachal Pradesh_dataset.csv`
 
-1. Logistic Regression — interpretable linear baseline
-2. Random Forest — nonlinear bagged-tree model
-3. XGBoost — nonlinear gradient-boosted-tree model
+```bash
+python train.py                 # tune and train all three
+python train.py --skip-search   # fixed settings, much faster
+```
 
-## Metrics
+| Option | Default | Meaning |
+|---|---|---|
+| `--n-iter` | 6 | Settings to try per model |
+| `--cv` | 3 | Cross-validation folds |
+| `--tune-samples` | 30000 | Rows used for tuning, 0 for all |
+| `--models` | all | Which models to train |
 
-The evaluation reports:
+The region test needs at least two files, because each file counts as one region.
 
-- Accuracy
-- Macro precision
-- Macro recall
-- Macro F1
-- Weighted F1
-- Confusion matrix
-- Classification report
+`python -m src.predict` runs one example prediction. `python -m src.download_coolr` downloads NASA's landslide catalogue, which the models don't use yet.
 
-For a landslide warning system, **recall for the high-susceptibility class matters more than raw accuracy**, because missed hazardous areas can be much more consequential than false alarms.
+## Tests
 
-## Current project order
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
-1. Dataset acquisition
-2. Data validation / cleaning
-3. Train three baseline models
-4. Compare models
-5. Feature importance / explainability
-6. Expand spatial dataset
-7. UI/UX
-8. API inference service
-9. Testing / validation
-10. Deployment
+They run the whole pipeline and the web page on small made-up data.
 
-## Research caution
+## Known limits
 
-Do not mix the ISRO inventory and the 100-row Mendeley susceptibility table as if they were interchangeable labels. They represent different data products. A proper future training dataset should spatially join landslide/non-landslide samples with environmental conditioning factors such as DEM-derived slope/elevation, precipitation, land cover and vegetation indices.
+- The files don't say which pixels belong to the same landslide, so the random split can't be fixed further. A held-out region is the best check available.
+- Rain is not an input. The models describe where slopes are prone to fail, not when.
+- No text or NER processing is included.
+
+## Data sources to look at next
+
+[ISRO/NRSC Landslide Atlas of India](https://www.isro.gov.in/Landslide_Atlas_India.html), [NASA COOLR](https://gpm.nasa.gov/applications/landslides/coolr), [IndLands](https://huggingface.co/datasets/DataUploader/IndLands)

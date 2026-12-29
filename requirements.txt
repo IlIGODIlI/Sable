@@ -1,8 +1,10 @@
-numpy
-pandas
-scikit-learn
-xgboost
 joblib
 matplotlib
+numpy
+pandas
+requests
+scikit-learn
+scipy
 seaborn
-streamlit
+streamlit>=1.31
+xgboost

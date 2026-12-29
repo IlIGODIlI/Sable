@@ -2,27 +2,28 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
-MODEL_DIR = Path("models")
+from src.features import FEATURES
+
+MODEL_DIR = Path(__file__).resolve().parents[1] / "models"
 
 LABELS = {0: "No Landslide", 1: "Landslide"}
 
-FEATURES = [
-    "elevation", "slope", "aspect", "curvature",
-    "plan_curvature", "profile_curvature",
-    "twi", "tri", "spi", "fdr",
-    "NDVI", "NDWI", "ARVI", "EVI", "GNDVI", "GRVI",
-    "MSAVI", "SAVI", "BSI", "mNDMI", "mNDWI",
-    "ASM", "Contrast", "Dissimilarity", "Energy",
-    "Entropy", "GLCMCorrelation", "GLCMMean", "Homogeneity",
-]
+MODEL_NAMES = ("logistic_regression", "random_forest", "xgboost")
 
 
 def load_model(model_name="xgboost"):
+    if model_name not in MODEL_NAMES:
+        raise ValueError(f"Unknown model: {model_name}")
     model_path = MODEL_DIR / f"{model_name}.joblib"
+    if not model_path.exists():
+        raise FileNotFoundError(f"{model_path} does not exist. Run train.py first.")
     return joblib.load(model_path)
 
 
 def predict(features, model_name="xgboost"):
+    missing = [name for name in FEATURES if name not in features]
+    if missing:
+        raise ValueError(f"Missing features: {', '.join(missing)}")
     model = load_model(model_name)
     row = pd.DataFrame([features])[FEATURES]
 
@@ -55,7 +56,7 @@ if __name__ == "__main__":
         "GLCMMean": 24.75, "Homogeneity": 1.25,
     }
 
-    output = predict(sample)
+    output = predict(sample, next(name for name in reversed(MODEL_NAMES) if (MODEL_DIR / f"{name}.joblib").exists()))
     print("Prediction:", output["prediction"])
     print("Class ID:  ", output["class_id"])
     if "probabilities" in output:
